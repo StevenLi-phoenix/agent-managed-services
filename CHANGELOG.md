@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- JWT 签名算法从 RSA-2048（RS256）换到 Ed25519（EdDSA）后，ams 里不再有“RSA”假设：生成 RSA key 的 `bootstrap` 在 2.0.0 随旧 manifest 模式删除，core 模式只把 `--jwt-dir` 里的 `jwt.pem`/`jwt.pub` 原样放进 `/etc/core`，不看算法；`runtime.py` 注释改称“平台 JWT 签名 key”。轮换期间 auth 配置里额外的 key 文件（如 `legacyPublicKeyFiles`）要自己放进同一目录并拷贝，`JWT_FILES` 目前只认这两个文件名。
+
 ## [2.1.0] - 2026-10-31
 
 ### Added

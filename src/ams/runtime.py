@@ -796,7 +796,7 @@ def _require_linux() -> None:
         )
 
 
-#: Store entries that are harness-private: the platform-wide RS256 signing key
+#: Store entries that are harness-private: the platform-wide JWT signing key
 #: (``<store>/platform``, D16) and the private api mirror (bare repos, upstream).
 STORE_PRIVATE_NAMES = ("platform", "upstream", "repos", "src")
 #: Entries of the harness HOME that hold credentials or keys.
