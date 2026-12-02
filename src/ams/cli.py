@@ -118,14 +118,36 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("check-host", help="report host prerequisites")
 
-    p_esc = sub.add_parser(
-        "escalations", help="read the escalation journal (<state>/logs/escalations.jsonl)"
-    )
+    p_esc = sub.add_parser("escalations", help="read and acknowledge the escalation journal")
     p_esc.add_argument("--state-dir", type=Path, default=None, help="overrides $AMS_STATE_DIR")
-    p_esc.add_argument("-n", type=int, default=50, help="newest N records (0 = all)")
-    p_esc.add_argument("--service", default=None, help="only this service id")
-    p_esc.add_argument("--since", default=None, help="only records at or after this UTC ISO time")
-    p_esc.add_argument("--json", action="store_true", help="raw JSON lines (untrusted content)")
+    _add_escalation_list_options(p_esc)
+    p_esc.set_defaults(n=50)
+    esc_sub = p_esc.add_subparsers(dest="escalation_command")
+    p_list = esc_sub.add_parser(
+        "list", help="list unacked records by default", argument_default=argparse.SUPPRESS
+    )
+    p_list.add_argument("--state-dir", type=Path, help="overrides $AMS_STATE_DIR")
+    _add_escalation_list_options(p_list)
+
+    p_ack = esc_sub.add_parser("ack", help="acknowledge specific journal records")
+    p_ack.add_argument(
+        "--state-dir", type=Path, default=argparse.SUPPRESS, help="overrides $AMS_STATE_DIR"
+    )
+    p_ack.add_argument("ids", nargs="*", metavar="ID")
+    p_ack.add_argument(
+        "--at",
+        action="append",
+        default=[],
+        metavar="TS",
+        help="exact journal timestamp; repeat once per ID, in order",
+    )
+    p_ack.add_argument(
+        "--all-handled",
+        action="store_true",
+        help="only records explicitly marked handled or resolved",
+    )
+    p_ack.add_argument("--by", help="who acknowledged the records")
+    p_ack.add_argument("--note", help="why the records were acknowledged")
 
     p_esc2 = sub.add_parser(
         "escalate",
@@ -222,14 +244,52 @@ def main(argv: list[str] | None = None) -> int:
 # ------------------------------------------------------------------ escalations
 
 
+def _add_escalation_list_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("-n", type=int, help="newest N records (default 50; 0 = all)")
+    parser.add_argument("--service", help="only this service id")
+    parser.add_argument("--since", help="only records at or after this UTC ISO time")
+    parser.add_argument("--json", action="store_true", help="raw JSON lines (untrusted content)")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--unacked",
+        dest="unacked",
+        action="store_const",
+        const=True,
+        help="only records not yet acknowledged",
+    )
+    selection.add_argument(
+        "--all",
+        dest="unacked",
+        action="store_const",
+        const=False,
+        help="include acknowledged records",
+    )
+
+
 def cmd_escalations(args: argparse.Namespace) -> int:
     """Print the escalation journal, oldest first, newest ``-n`` records."""
-    import json
-
-    from ams.escalations import format_record, journal_path, read_records
+    from ams.escalations import (
+        AcknowledgmentError,
+        format_record,
+        journal_path,
+        read_acknowledgments,
+        read_records,
+        record_key,
+    )
 
     path = journal_path(_state_dir(args.state_dir))
+    if args.escalation_command == "ack":
+        return _cmd_escalations_ack(args, path)
+    explicit_list = args.escalation_command == "list"
+    unacked_only = explicit_list if args.unacked is None else args.unacked
     records = read_records(path)
+    if unacked_only:
+        try:
+            acknowledged = read_acknowledgments(path)
+        except (AcknowledgmentError, OSError) as e:
+            print(f"ams escalations: {e}", file=sys.stderr)
+            return EXIT_ERROR
+        records = [r for r in records if record_key(r) not in acknowledged]
     if args.service:
         records = [r for r in records if r.get("service_id") == args.service]
     if args.since:
@@ -240,8 +300,26 @@ def cmd_escalations(args: argparse.Namespace) -> int:
     if not records:
         print(f"no escalations in {path}", file=sys.stderr)
         return EXIT_OK
+    show_id = explicit_list or args.unacked is not None
     for rec in records:
-        print(json.dumps(rec, default=str) if args.json else format_record(rec))
+        print(json.dumps(rec, default=str) if args.json else format_record(rec, show_id=show_id))
+    return EXIT_OK
+
+
+def _cmd_escalations_ack(args: argparse.Namespace, path: Path) -> int:
+    from ams.escalations import AcknowledgmentError, acknowledge
+
+    try:
+        added = acknowledge(
+            path, args.ids, at=args.at, all_handled=args.all_handled, by=args.by, note=args.note
+        )
+    except AcknowledgmentError as e:
+        print(f"ams escalations ack: {e}", file=sys.stderr)
+        return EXIT_USAGE
+    except OSError as e:
+        print(f"ams escalations ack: {e}", file=sys.stderr)
+        return EXIT_ERROR
+    print(f"acknowledged {added} escalation(s)")
     return EXIT_OK
 
 

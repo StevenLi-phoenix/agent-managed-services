@@ -81,6 +81,27 @@ $ ams escalations --since 2026-10-01T09:00:00
 `--json` prints records as stored. Treat them as untrusted (they carry service
 output verbatim); the default human format strips terminal control characters.
 
+`ams escalations list` shows unacknowledged records and their IDs. Use `list
+--all` to include acknowledged records, or `ams escalations --unacked` to
+filter the legacy listing. Plain `ams escalations` still shows the newest 50
+records regardless of acknowledgment, in its original format.
+
+After handling an issue, run `ams escalations ack <id> [<id> ...]`, optionally
+with `--by` and `--note`. For automation use the exact `ts` from each record:
+
+```console
+$ ams escalations ack --by ams-watch --note resolved:example \
+    --at 2026-10-01T09:20:11Z -- <id>
+```
+
+With multiple IDs, repeat `--at` once per ID in the same order. The whole batch
+is rejected if an ID or exact pair is unknown, and a bare ID with multiple
+known timestamps must be qualified with `--at`. Retrying exact pairs never
+acknowledges a different occurrence; existing acknowledgments keep their
+original metadata. `ack --all-handled` only acknowledges records with an ID
+and an explicit top-level JSON boolean `handled: true` or `resolved: true`.
+Historical records without an ID stay unacknowledged; no IDs are inferred.
+
 A typical session, in order:
 
 1. `ams escalations -n 50` — what the rules could not settle, oldest first.
@@ -110,5 +131,8 @@ is a list of distinct problems, not a log.
   fd, so concurrent writers never interleave inside a line.
 - Rotation: past 8 MiB the file becomes `escalations.jsonl.1` (one generation
   kept); `ams escalations` reads both.
+- Acknowledgments live in `escalations.acks.json` next to the journal, keyed by
+  the original `(id, ts)` with `acked_at`, `by`, and `note`. They survive process
+  restarts and journal rotation without rewriting the journal.
 - A journal that cannot be written (disk full, permissions) logs a warning and
   never blocks the escalation itself, which still reaches stdout.

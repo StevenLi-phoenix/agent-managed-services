@@ -7,6 +7,8 @@ import io
 import json
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -138,3 +140,189 @@ def test_cli_with_no_journal_says_so_and_succeeds(state: StateDir, capsys) -> No
     rc = main(["escalations", "--state-dir", str(state.root)])
     assert rc == 0
     assert "no escalations" in capsys.readouterr().err
+
+
+def _write_legacy(state: StateDir, **fields: object) -> None:
+    path = journal_path(state)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"ts": "2026-10-01T01:00:00Z", **fields}) + "\n")
+
+
+def _cli(state: StateDir, *args: str) -> int:
+    return main(["escalations", "--state-dir", str(state.root), *args])
+
+
+def _ack_rows(state: StateDir) -> list[dict[str, str]]:
+    return json.loads((state.logs_dir / "escalations.acks.json").read_text())
+
+
+def test_append_generates_distinct_ids_and_preserves_supplied_id(state: StateDir) -> None:
+    path = journal_path(state)
+    journal = EscalationJournal(path, source="harness")
+    assert journal.append({})
+    assert journal.append({})
+    assert journal.append({"id": "supplied"})
+    ids = [row["id"] for row in read_records(path)]
+    assert all(isinstance(id_, str) and id_ for id_ in ids)
+    assert len(set(ids)) == 3 and ids[-1] == "supplied"
+
+
+def test_legacy_listing_still_defaults_to_newest_50_in_the_old_format(
+    state: StateDir, capsys
+) -> None:
+    path = journal_path(state)
+    journal = EscalationJournal(path, source="harness")
+    for i in range(53):
+        assert journal.append({"id": f"a{i}", "reason": f"warning {i}"})
+    assert _cli(state, "ack", "a52") == 0
+    capsys.readouterr()
+    expected = read_records(path)[-50:]
+    assert _cli(state) == 0
+    assert capsys.readouterr().out.splitlines() == [format_record(row) for row in expected]
+    assert _cli(state, "--json") == 0
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == expected
+
+
+def test_unacked_listing_filters_before_limit_and_preserves_raw_records(
+    state: StateDir, capsys
+) -> None:
+    path = journal_path(state)
+    _write_legacy(state, reason="ID-less", handled=True)
+    journal = EscalationJournal(path, source="harness")
+    assert journal.append({"id": "b", "ts": "2026-10-01T02:00:00Z", "extra": {"unknown": 1}})
+    assert journal.append({"id": "c", "ts": "2026-10-01T03:00:00Z"})
+    assert _cli(state, "ack", "c") == 0
+    capsys.readouterr()
+    records = read_records(path)
+    assert _cli(state, "--unacked", "--json", "-n", "1") == 0
+    assert json.loads(capsys.readouterr().out) == records[1]
+    assert _cli(state, "--unacked", "--json", "-n", "0", "--since", "2026-10-01T02:00:00") == 0
+    assert json.loads(capsys.readouterr().out) == records[1]
+    assert _cli(state, "list", "--json") == 0
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == records[:2]
+    for selection in (("--all",), ("list", "--all")):
+        assert _cli(state, *selection, "--json", "-n", "0") == 0
+        assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == records
+    assert main(["escalations", "list", "--state-dir", str(state.root)]) == 0
+    output = capsys.readouterr().out
+    assert "id=b" in output and "id=c" not in output
+
+
+def test_ack_exact_watcher_contract_is_idempotent_and_does_not_touch_newer_occurrence(
+    state: StateDir, capsys
+) -> None:
+    path = journal_path(state)
+    journal = EscalationJournal(path, source="harness")
+    old, other, new = (f"2026-10-01T0{hour}:00:00Z" for hour in (1, 2, 3))
+    assert journal.append({"id": "shared", "ts": old})
+    assert journal.append({"id": "-other", "ts": other})
+    before = path.read_bytes()
+    cmd = (
+        "ack",
+        "--by",
+        "ams-watch",
+        "--note",
+        "resolved:token",
+        "--at",
+        old,
+        "--at",
+        other,
+        "--",
+        "shared",
+        "-other",
+    )
+    assert _cli(state, *cmd) == 0
+    assert path.read_bytes() == before
+    saved = _ack_rows(state)
+    assert [(r["id"], r["ts"]) for r in saved] == [("shared", old), ("-other", other)]
+    assert all(row["acked_at"].endswith("Z") for row in saved)
+    assert all(row["by"] == "ams-watch" and row["note"] == "resolved:token" for row in saved)
+    assert stat.S_IMODE((state.logs_dir / "escalations.acks.json").stat().st_mode) == 0o600
+    rotated = path.with_name(JOURNAL_NAME + ".1")
+    path.rename(rotated)
+    assert journal.append({"id": "shared", "ts": new})
+    assert _cli(state, *cmd) == 0
+    assert _ack_rows(state) == saved
+    # A delayed retry still works after the original records rotate out.
+    path.replace(rotated)
+    assert _cli(state, *cmd) == 0
+    assert _ack_rows(state) == saved
+    capsys.readouterr()
+    assert _cli(state, "list", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["ts"] == new
+
+
+def test_ack_rejects_unknown_wrong_timestamp_and_ambiguous_ids_atomically(
+    state: StateDir, capsys
+) -> None:
+    journal = EscalationJournal(journal_path(state), source="harness")
+    old, new = "2026-10-01T01:00:00Z", "2026-10-01T02:00:00Z"
+    assert journal.append({"id": "present", "ts": old})
+    assert journal.append({"id": "duplicate", "ts": old})
+    assert journal.append({"id": "duplicate", "ts": new})
+    for cmd, error in (
+        (("ack", "present", "missing"), "missing"),
+        (("ack", "--at", old, "--at", new, "--", "present", "present"), new),
+        (("ack", "--at", old, "--", "present", "duplicate"), "--at"),
+        (("ack", "present", "duplicate"), "ambiguous"),
+        (("ack",), "ID"),
+        (("ack", "--all-handled", "present"), "--all-handled"),
+    ):
+        assert _cli(state, *cmd) != 0
+        assert error in capsys.readouterr().err
+        assert not (state.logs_dir / "escalations.acks.json").exists()
+
+
+def test_ack_all_handled_uses_only_explicit_journal_booleans_with_ids(
+    state: StateDir, capsys
+) -> None:
+    path = journal_path(state)
+    _write_legacy(state, handled=True)
+    journal = EscalationJournal(path, source="harness")
+    for id_, fields in (
+        ("h", {"handled": True}),
+        ("r", {"resolved": True}),
+        ("false", {"handled": False, "resolved": False}),
+        ("string", {"handled": "true"}),
+        ("integer", {"handled": 1}),
+        ("text", {"event": {"handled": True, "text": "resolved"}}),
+        ("absent", {}),
+    ):
+        assert journal.append({"id": id_, **fields})
+    assert _cli(state, "ack", "--all-handled", "--by", "operator") == 0
+    assert [row["id"] for row in _ack_rows(state)] == ["h", "r"]
+    capsys.readouterr()
+    assert _cli(state, "list", "--json") == 0
+    assert [json.loads(line).get("id") for line in capsys.readouterr().out.splitlines()] == [
+        None,
+        "false",
+        "string",
+        "integer",
+        "text",
+        "absent",
+    ]
+
+
+def test_ack_persists_across_processes_and_serializes_concurrent_writers(state: StateDir) -> None:
+    path = journal_path(state)
+    journal = EscalationJournal(path, source="harness")
+    ids = [f"r{i}" for i in range(8)]
+    for id_ in ids:
+        assert journal.append({"id": id_})
+    command = [sys.executable, "-m", "ams.cli", "escalations", "--state-dir", str(state.root)]
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    before = path.read_bytes()
+    procs = [subprocess.Popen([*command, "ack", id_], env=env) for id_ in ids]
+    try:
+        assert [proc.wait(timeout=10) for proc in procs] == [0] * len(ids)
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    reopened = subprocess.run(
+        [*command, "--unacked", "--json"], env=env, check=True, capture_output=True, timeout=10
+    )
+    assert reopened.stdout == b""
+    assert {row["id"] for row in _ack_rows(state)} == set(ids)
+    assert path.read_bytes() == before

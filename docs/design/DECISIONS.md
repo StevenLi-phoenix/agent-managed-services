@@ -2295,3 +2295,17 @@ still runs installs as inner root under the mask. Still open.)*
   without the ACL); an SSH forced command per sender (a key and a user per host, and `tag:server`
   hosts reach only port 22 -- an HTTP port needs one ACL line instead).
 
+### D39. Acknowledge an escalation occurrence, not a cause or an entire journal
+
+- Give new journal records IDs; never guess identities for historical rows.
+  Use the original `(id, ts)` as the acknowledgment key so a delayed retry
+  cannot acknowledge a newer occurrence with the same caller-provided ID.
+- Keep acknowledgments in a private JSON snapshot next to the journal. Writers
+  validate the entire batch under a separate file lock, then fsync and replace
+  the snapshot; the supervisor's append path does not take this lock. Rejected:
+  rewriting the journal would race the supervisor and change its raw records;
+  append-per-ack would expose partial batches. Keep acknowledgment keys even
+  after journal rotation so a delayed exact retry remains a no-op.
+- Reject blind bulk acknowledgment: only top-level boolean verdicts explicitly
+  stored in the journal qualify; service log text never does.
+

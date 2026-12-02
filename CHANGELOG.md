@@ -7,6 +7,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Escalation 确认**：新记录带 `id`，保留调用方给定的 ID；旧记录不补造 ID，仍显示为未确认。
+  `ams escalations list` 默认只列未确认记录，`--all` 可查看全部；原有 `ams escalations` 的默认输出不变，
+  可用 `--unacked` 筛选。`ams escalations ack` 支持按 ID、按 ID 与原始时间戳确认，或仅批量确认明确
+  标为 `handled: true` / `resolved: true` 的记录。确认数据持久化在日志旁，不改写原始记录。
+  macOS 全套测试有一项已存在的 GA oracle 失败（冻结的 oracle 不输出 Traceback 行），在干净的上游 `5dee568` 可复现。
+
 ### Changed
 
 - JWT 签名算法从 RSA-2048（RS256）换到 Ed25519（EdDSA）后，ams 里不再有“RSA”假设：生成 RSA key 的 `bootstrap` 在 2.0.0 随旧 manifest 模式删除，core 模式只把 `--jwt-dir` 里的 `jwt.pem`/`jwt.pub` 原样放进 `/etc/core`，不看算法；`runtime.py` 注释改称“平台 JWT 签名 key”。轮换期间 auth 配置里额外的 key 文件（如 `legacyPublicKeyFiles`）要自己放进同一目录并拷贝，`JWT_FILES` 目前只认这两个文件名。
