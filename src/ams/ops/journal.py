@@ -49,11 +49,7 @@ TAGS = {"NEW": "新问题", "BACK": "旧问题重现", "FLAP": "反复出现"}
 
 @dataclass(frozen=True)
 class IgnoreRule:
-    """``service`` names one service; ``service_prefix`` a family of them (``mini.*``). A rule with
-    neither speaks about whatever service the record came from."""
-
     service: str | None = None
-    service_prefix: tuple[str, ...] = ()
     level: str | None = None
     msg: tuple[str, ...] = ()
     msg_prefix: tuple[str, ...] = ()
@@ -96,11 +92,10 @@ def parse_rules(raw: dict[str, Any]) -> Rules:
     ignore = []
     for i, r in enumerate(raw.get("rule", ())):
         where = f"rule[{i}]"
-        _only(r, {"service", "service_prefix", "level", "msg", "msg_prefix", "msg_contains"}, where)
+        _only(r, {"service", "level", "msg", "msg_prefix", "msg_contains"}, where)
         ignore.append(
             IgnoreRule(
                 service=r.get("service"),
-                service_prefix=_strs(r, "service_prefix", where),
                 level=r.get("level"),
                 msg=_strs(r, "msg", where),
                 msg_prefix=_strs(r, "msg_prefix", where),
@@ -121,11 +116,6 @@ def parse_rules(raw: dict[str, Any]) -> Rules:
                 service=r.get("service"),
             )
         )
-    for r in ignore:
-        if any(not p for p in r.service_prefix):
-            raise ValueError("service_prefix: prefixes are not empty")
-        if r.service is not None and r.service_prefix:
-            raise ValueError("rule: give service or service_prefix, not both")
     return Rules(_strs(raw, "ignore_raw_prefixes", "rules"), tuple(ignore), tuple(missing))
 
 
@@ -161,8 +151,6 @@ def load_config(path: Path) -> JournalConfig:
 def _ignored(rules: Rules, service: str | None, level: Any, msg: str) -> bool:
     for r in rules.ignore:
         if r.service is not None and r.service != service:
-            continue
-        if r.service_prefix and not (service or "").startswith(r.service_prefix):
             continue
         if r.level is not None and r.level != level:
             continue
