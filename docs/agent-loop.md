@@ -136,3 +136,6 @@ is a list of distinct problems, not a log.
   restarts and journal rotation without rewriting the journal.
 - A journal that cannot be written (disk full, permissions) logs a warning and
   never blocks the escalation itself, which still reaches stdout.
+- Close a handled escalation with `ams escalations ack <id>... --by <who> --note <why>`,
+  then `ams escalations --unacked` to see what is left. An ack says the cause was
+  handled, not that the journal entry is gone: `ams escalations` still lists it.
