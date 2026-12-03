@@ -251,9 +251,7 @@ def test_a_failing_ams_ctl_is_reported_at_most_every_30_minutes(tmp_path):
 
 
 def test_a_selftest_finding_is_dropped_where_it_is_declared(tmp_path):
-    rules = parse_rules(
-        {"rule": [{"service_prefix": ["mini."], "msg_contains": ["自测"]}]}
-    )
+    rules = parse_rules({"rule": [{"service_prefix": ["mini."], "msg_contains": ["自测"]}]})
     out = []
     w = JournalWatcher(rules, tmp_path / "s.json", out.append, lambda: 1.0)
     text = "修复队列链路自测 20261202-2：journal-gate 到 repair 订阅的连通性检查，没有任何服务出故障 src=mini.repair-queue-selftest"
