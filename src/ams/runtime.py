@@ -549,7 +549,11 @@ def provisioning_env(store: RuntimeStore, spec: RuntimeSpec | None = None) -> di
         "UV_PYTHON_PREFERENCE": "only-managed",
         "PNPM_HOME": str(store.pnpm_home),
         "npm_config_store_dir": str(store.pnpm_store),
+        "pnpm_config_store_dir": str(store.pnpm_store),
         "npm_config_package_import_method": PNPM_IMPORT_METHOD,
+        # pnpm 11 dropped npm_config_* as its config prefix; without its own
+        # prefix it silently uses defaults (auto imports hardlinks on XFS).
+        "pnpm_config_package_import_method": PNPM_IMPORT_METHOD,
         "BUN_INSTALL": str(store.bun_install),
         "BUN_INSTALL_CACHE_DIR": str(store.bun_cache),
     }
@@ -583,8 +587,10 @@ def service_provisioning_env(
         "XDG_CACHE_HOME": str(cache / "xdg"),
         "PNPM_HOME": str(cache / "pnpm-home"),
         "npm_config_store_dir": str(cache / "pnpm-store"),
+        "pnpm_config_store_dir": str(cache / "pnpm-store"),
         "npm_config_cache": str(cache / "npm"),
         "npm_config_package_import_method": PNPM_IMPORT_METHOD,
+        "pnpm_config_package_import_method": PNPM_IMPORT_METHOD,
     }
 
 

@@ -215,7 +215,10 @@ def test_provisioning_env_pins_clone_link_modes() -> None:
     # uv's `clone` falls back by itself; pnpm's hard `clone` would fail on ext4.
     assert env["UV_LINK_MODE"] == "clone"
     assert env["npm_config_package_import_method"] == "clone-or-copy"
+    # pnpm 11 reads its own prefix; npm_config_* alone is silently ignored.
+    assert env["pnpm_config_package_import_method"] == "clone-or-copy"
     assert env["npm_config_store_dir"] == "/srv/store/pnpm-store"
+    assert env["pnpm_config_store_dir"] == "/srv/store/pnpm-store"
     assert env["UV_PYTHON_PREFERENCE"] == "only-managed"
     assert env["PNPM_HOME"] == "/srv/store/pnpm-home"
     assert env["BUN_INSTALL"] == "/opt/bun"
