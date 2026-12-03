@@ -247,6 +247,41 @@ def test_a_failing_ams_ctl_is_reported_at_most_every_30_minutes(tmp_path):
     assert len(out) == 1 and out[0].startswith("[服务查询失败]")
 
 
+# ---- a self-test is not a finding: it must not reach dsh's notification desk ----
+
+
+def test_a_selftest_finding_is_dropped_where_it_is_declared(tmp_path):
+    rules = parse_rules(
+        {"rule": [{"service_prefix": ["mini."], "msg_contains": ["自测"]}]}
+    )
+    out = []
+    w = JournalWatcher(rules, tmp_path / "s.json", out.append, lambda: 1.0)
+    text = "修复队列链路自测 20261202-2：journal-gate 到 repair 订阅的连通性检查，没有任何服务出故障 src=mini.repair-queue-selftest"
+    w.handle(
+        record(
+            jl(level="warn", msg=text, src="mini.repair-queue-selftest"),
+            service="mini.repair-queue-selftest",
+        )
+    )
+    # the same words from a service that is not declared as a self-test are still a finding
+    w.handle(record(jl(level="warn", msg=text, src="x"), service="intake"))
+    assert len(out) == 1 and "自测" in out[0]
+
+
+def test_a_service_prefix_rule_only_takes_services_with_that_prefix(tmp_path):
+    rules = parse_rules({"rule": [{"service_prefix": ["mini."], "msg": ["probe ok"]}]})
+    out = []
+    w = JournalWatcher(rules, tmp_path / "s.json", out.append, lambda: 1.0)
+    w.handle(record(jl(level="warn", msg="probe ok", src="mini.x"), service="mini.x"))
+    w.handle(record(jl(level="warn", msg="probe ok", src="mini"), service="mini"))
+    assert len(out) == 1 and "src=mini " in out[0]
+
+
+def test_rules_reject_an_empty_service_prefix():
+    with pytest.raises(ValueError, match="service_prefix"):
+        parse_rules({"rule": [{"service_prefix": [""], "msg": ["x"]}]})
+
+
 def test_rules_reject_typos():
     with pytest.raises(ValueError, match="unknown"):
         parse_rules({"rules": []})
